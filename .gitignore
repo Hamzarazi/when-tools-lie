@@ -1,0 +1,5 @@
+.venv/
+__pycache__/
+.env
+*_transcripts.jsonl
+results/*_mock*

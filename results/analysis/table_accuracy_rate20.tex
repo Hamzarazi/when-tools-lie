@@ -1,0 +1,15 @@
+\begin{tabular}{llccccc}
+\toprule
+Model & Condition & Naive & Retry & Self verify & Self verify (lite) & Cross check \\
+\midrule
+Llama 3.1 8B & Clean & \textbf{85.0} \tiny{[78.0, 92.0]} & 84.0 \tiny{[77.0, 91.0]} & 82.0 \tiny{[74.0, 89.0]} & 82.0 \tiny{[74.0, 89.0]} & \textbf{85.0} \tiny{[78.0, 91.0]} \\
+ & Loud & 82.0 \tiny{[75.3, 88.0]} & \textbf{83.7} \tiny{[76.7, 90.3]} & 78.0 \tiny{[70.3, 84.7]} & \textbf{83.7} \tiny{[77.0, 90.0]} & 82.3 \tiny{[76.0, 88.7]} \\
+ & Silent subtle & 42.7 \tiny{[35.7, 49.7]} & 45.7 \tiny{[38.3, 53.0]} & 51.0 \tiny{[43.7, 58.0]} & 48.3 \tiny{[41.7, 55.3]} & \textbf{69.0} \tiny{[62.3, 76.0]} \\
+ & Silent large & 56.7 \tiny{[49.3, 64.0]} & 60.0 \tiny{[53.0, 67.7]} & 64.3 \tiny{[57.0, 71.7]} & 65.7 \tiny{[57.7, 73.3]} & \textbf{70.3} \tiny{[63.0, 77.3]} \\
+\midrule
+Llama 3.3 70B & Clean & \textbf{99.0} \tiny{[97.0, 100.0]} & 98.0 \tiny{[95.0, 100.0]} & \textbf{99.0} \tiny{[97.0, 100.0]} & 98.0 \tiny{[95.0, 100.0]} & 98.0 \tiny{[95.0, 100.0]} \\
+ & Loud & \textbf{99.0} \tiny{[97.0, 100.0]} & 98.0 \tiny{[95.0, 100.0]} & 97.0 \tiny{[93.0, 100.0]} & 98.0 \tiny{[95.0, 100.0]} & \textbf{99.0} \tiny{[97.0, 100.0]} \\
+ & Silent subtle & 78.0 \tiny{[70.0, 86.0]} & 80.0 \tiny{[72.0, 88.0]} & 85.0 \tiny{[78.0, 91.0]} & 74.0 \tiny{[65.0, 83.0]} & \textbf{97.0} \tiny{[93.0, 100.0]} \\
+ & Silent large & 95.0 \tiny{[90.0, 99.0]} & 96.0 \tiny{[92.0, 99.0]} & 96.0 \tiny{[92.0, 99.0]} & 94.0 \tiny{[89.0, 98.0]} & \textbf{98.0} \tiny{[95.0, 100.0]} \\
+\bottomrule
+\end{tabular}

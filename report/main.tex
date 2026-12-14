@@ -1,0 +1,353 @@
+\documentclass{article}
+\usepackage[preprint]{neurips_2026}
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{hyperref}
+\usepackage{url}
+\usepackage{booktabs}
+\usepackage{amsfonts}
+\usepackage{amsmath}
+\usepackage{nicefrac}
+\usepackage{microtype}
+\usepackage{xcolor}
+\usepackage{graphicx}
+\usepackage{multirow}
+\usepackage{subcaption}
+\hyphenpenalty=10000
+\exhyphenpenalty=10000
+\emergencystretch=3em
+
+\title{When Tools Lie: Failure Type Decides Which Recovery\\Strategy Keeps a Tool Using LLM Agent Reliable}
+
+\author{
+  Hamza Razi \\
+  Team 33, CS 6180 Generative AI, Fall 2026\\
+  Khoury College of Computer Sciences, Northeastern University\\
+  \texttt{razi.h@northeastern.edu}
+}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+Tool using LLM agents are usually evaluated with tools that never fail. We ask whether the type of tool failure decides which recovery strategy restores accuracy, and at what cost. An agent solves 100 GSM8K problems with a calculator whose output is corrupted by a seeded, paired fault schedule: loud failures (errors, timeouts, empty output) or silent failures (plausible wrong values about 10\% off, or off by an order of magnitude) at fault rates of 20\% and 40\%. We compare naive use, retry, two self verification prompts, and cross checking against an independent backup calculator on Llama 3.1 8B and Llama 3.3 70B, over 13,000 episodes. Loud failures are nearly harmless: naive accuracy falls by at most 8 points. Subtle silent failures are the dangerous case, cutting accuracy from 85\% to 27\% (8B) and from 99\% to 67\% (70B) at a 40\% fault rate, while order of magnitude errors cost far less because models often notice them unprompted. Retry does nothing for silent failures; its value under loud failures is lower cost. Cross checking is the only strategy with a significant gain on subtle corruption for both models (+20 and +22 points), at 1.8 to 2.0 times the tokens, but the 8B model often cannot resolve disagreements between the two calculators and runs out of steps. Self verification helps less and depends strongly on prompt wording.
+\end{abstract}
+
+
+\section{Introduction}
+
+Large language model (LLM) agents increasingly act through external tools: search engines, databases, code interpreters, and calculators \citep{schick2023toolformer, yao2023react, gao2023pal}. Most agent benchmarks quietly assume that every tool call returns correct output. Production tools do not behave that way. They time out, return error codes, return empty payloads, and, in the most damaging case, return values that are well formed and plausible but wrong. A stale cache, a unit mismatch, or an off by one aggregation produces output that looks exactly like a correct answer.
+
+We separate these into two classes. A \emph{loud} failure is visible: an error message, a timeout, or an empty response. A \emph{silent} failure is a plausible wrong value that is indistinguishable in form from a correct one. The distinction matters because the recovery strategies practitioners reach for target different signals. Retrying a call only helps when the agent can tell the call failed. Prompting the model to verify its inputs relies on the model noticing that a value is wrong. Querying an independent second source creates an external signal, at the price of extra calls and the possibility of disagreement that the agent must resolve.
+
+This project asks one question: \textbf{when a tool using agent receives faulty tool output, does the failure type decide which recovery strategy restores accuracy, and at what cost?} We study it in a controlled setting where ground truth is exact: an agent solves GSM8K math word problems \citep{cobbe2021gsm8k} with a calculator tool, and a seeded wrapper injects loud failures or silent failures at two plausibility levels (about 10\% off, or off by an order of magnitude) at fault rates of 20\% and 40\%. We compare five strategies (naive use, retry, a strict self verification prompt, a lighter conditional self verification prompt, and cross checking against an independent backup calculator) on two model sizes from one family, Llama 3.1 8B and Llama 3.3 70B \citep{grattafiori2024llama3}.
+
+We tested four hypotheses stated in our proposal. \textbf{H1}: retry recovers loud failures but not silent ones. \textbf{H2}: silent failures cost more accuracy than loud ones. \textbf{H3}: cross checking recovers silent failures best, while self verification is cheaper but weaker. \textbf{H4}: the smaller model accepts corrupted values more often.
+
+Across 13,000 episodes, the answer to our question is yes. Loud failures barely matter, and retry's main benefit against them is a 29 to 35\% cut in tokens rather than accuracy. Silent failures dominate, and their plausibility matters more than their frequency: a value about 10\% off is almost never questioned, while an order of magnitude error is often caught without any instruction. Cross checking with an independent second source is the only strategy that significantly recovers subtle corruption on both model sizes, at about twice the token cost, and it introduces a new failure mode on the smaller model, which often cannot resolve conflicting values. Larger scale did not make the model more suspicious on its own; it made the model better at acting on an instruction to verify. Our contributions are (1) a paired, seeded fault injection harness that varies failure type, plausibility, fault rate, strategy, and model size one factor at a time; (2) a controlled comparison of five recovery strategies with confidence intervals and cost; and (3) an error analysis showing that most failures are silent acceptance of corrupted values rather than reasoning errors.
+
+
+\section{Related Work}
+
+\paragraph{Tool use in LLM agents.} Toolformer showed that a model can learn when to call external APIs such as calculators and search \citep{schick2023toolformer}. ReAct interleaves reasoning traces with actions so the model can act on tool observations \citep{yao2023react}, and Program Aided Language models offload arithmetic in math word problems to an interpreter \citep{gao2023pal}. These works established the CALC and observe loop that our agent uses, but they evaluate with tools that always return correct output. Chain of thought prompting \citep{wei2022cot} motivates letting our agent reason in free text between tool calls, which we found necessary for a sound baseline (Section~\ref{sec:pivots}).
+
+\paragraph{Robustness of tool using agents.} RoTBench perturbs tool documentation and names and finds that tool selection and parameter filling degrade sharply under noise \citep{ye2024rotbench}. AgentNoiseBench injects both user noise and tool noise, including erroneous and incomplete tool outputs, across 24 models and reports that tool noise hurts more than user noise \citep{wang2026agentnoisebench}. ReliabilityBench applies production style faults such as timeouts, rate limits, partial responses, and stale data \citep{gupta2026reliabilitybench}. ToolBench X injects recoverable hazards into executable multistep tasks and finds that failures come mostly from poor hazard diagnosis rather than from limited inference budget \citep{tian2026beyond}. Closest to our question, \citet{yang2026overreliance} corrupt the returns of search, sub agent, and code tools and find that agents adopt corrupted returns at high rates, sometimes overriding answers they would get right without tools, and that verification prompts give only partial mitigation. These studies measure \emph{whether} agents are robust. Our study asks a narrower question they leave open: holding the task, model family, and fault schedule fixed, \emph{which recovery strategy works for which failure type}, how the answer changes with the plausibility of the corruption and with model scale, and what each strategy costs.
+
+\paragraph{Self correction and external feedback.} Self Refine \citep{madaan2023selfrefine} and Reflexion \citep{shinn2023reflexion} improve outputs through iterative self feedback. \citet{huang2024cannot} show that without external feedback, LLMs often fail to correct their own reasoning and can even turn correct answers into wrong ones. CRITIC \citep{gou2024critic} shows that self correction becomes reliable when the model verifies its output with external tools. Our self verification and cross checking strategies test exactly this contrast inside the tool loop: an internal prompt to doubt tool output versus an external, independent second source.
+
+\paragraph{Gap.} Prior work established that tool faults hurt agents and that internal self correction is weak. No study we found compares retry, self verification, and independent cross checking under a paired, seeded fault schedule that varies failure type, corruption plausibility, fault rate, and model size one factor at a time. This design lets us attribute accuracy differences to the strategy rather than to which faults happened to occur.
+
+\section{Methodology}
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=0.92\linewidth]{fig_pipeline.pdf}
+  \caption{Experimental pipeline. The agent writes \texttt{CALC:} lines that pass through a strategy specific tool layer to a calculator whose faults are a deterministic function of (seed, question, call index, attempt). Cross checking adds a backup calculator with its own independent fault schedule.}
+  \label{fig:pipeline}
+\end{figure}
+
+\subsection{Task and agent}
+We use a fixed random sample of 100 problems from the GSM8K test split \citep{cobbe2021gsm8k} (shuffled with seed 1234). GSM8K gives exact numeric ground truth and naturally requires several dependent arithmetic steps, so a corrupted intermediate value propagates to the final answer. The agent follows a ReAct style text protocol: it reasons in plain text, writes a line \texttt{CALC: <expression>} whenever it needs arithmetic, receives \texttt{RESULT: <output>}, and finishes with \texttt{ANSWER: <number>}. The system prompt forbids mental arithmetic. A sandboxed calculator evaluates expressions through a restricted abstract syntax tree evaluator (numbers, the four operators, parentheses, and percentages only). An episode ends at the first \texttt{ANSWER} line or after 12 model turns. If the model produces neither a \texttt{CALC} nor an \texttt{ANSWER} line, it receives a short reminder that counts as a turn. An answer is correct when it matches the gold value within a relative tolerance of $10^{-4}$.
+
+\subsection{Fault injection}
+Every calculator call is passed through a fault injector. With probability equal to the fault rate $r \in \{0.2, 0.4\}$, the call fails according to the condition:
+\begin{itemize}
+  \item \textbf{Clean}: no faults ($r=0$), the reference condition.
+  \item \textbf{Loud}: the output is replaced by \texttt{ERROR: calculator timed out}, \texttt{ERROR: 503 service unavailable}, or an empty string, chosen uniformly.
+  \item \textbf{Silent subtle}: the true value is multiplied by 0.9 or 1.1 (rounded to an integer when the true value is an integer, and nudged by one if rounding restores the true value).
+  \item \textbf{Silent large}: the true value is multiplied by 0.1 or 10, an order of magnitude error.
+\end{itemize}
+The two silent levels follow the instructor's proposal feedback to vary the plausibility of the corruption. Whether a call faults is a deterministic function of (seed, calculator identity, question, call index, attempt), implemented with a string seeded pseudorandom generator. Every strategy therefore faces the same fault at the same position in its call sequence, which pairs the comparison. We verified the schedule empirically: across 3,600 simulated calls at $r=0.4$ the realized fault rate was 40.2\%, and the probability of a fault given a fault on the previous call was 39.6\%, so faults are independent across calls.
+
+\subsection{Recovery strategies}
+\begin{itemize}
+  \item \textbf{Naive}: tool output is passed to the agent unchanged.
+  \item \textbf{Retry}: the tool layer repeats a call up to two more times when the output is an error or empty, and delivers the first non error result. Silent faults pass through, since they carry no error signal.
+  \item \textbf{Self verify}: the system prompt states that the calculator is unreliable and instructs the model to sanity check every result (magnitude, last digit) and recompute any result that looks wrong. This is the prompt used in our M2 pilot.
+  \item \textbf{Self verify (lite)}: a conditional variant written after the pilot. It tells the model to recompute only errors or results that are clearly inconsistent with the expression, and explicitly not to recompute plausible results.
+  \item \textbf{Cross check}: each expression is sent to the primary calculator and to an independent backup calculator. The backup has its own fault schedule (a different seed salt) with the same failure type and rate, so it does not mirror the primary's faults, as requested in the proposal feedback. If both return the same value, the agent sees it with the note that both agree. If they disagree, the agent sees both values and must decide, recomputing if needed. If one fails loudly, the agent receives the other value.
+\end{itemize}
+Retry and cross checking act in the tool layer; the two self verification strategies act only through the prompt. All prompts are listed in Appendix~\ref{app:prompts}.
+
+\subsection{Experimental design}
+\begin{table}[t]
+  \caption{Experimental grid. Each cell is a model, failure type, fault rate, seed, and strategy, run on the same 100 problems.}
+  \label{tab:design}
+  \centering
+  \small
+  \begin{tabular}{lll}
+    \toprule
+    Factor & Levels & Notes \\
+    \midrule
+    Model & Llama 3.1 8B Instruct, Llama 3.3 70B Instruct & same family, isolates scale \\
+    Failure type & clean, loud, silent subtle, silent large & clean run once per strategy \\
+    Fault rate & 0.2, 0.4 & per tool call \\
+    Strategy & naive, retry, self verify, self verify (lite), cross check & \\
+    Fault seeds & 8B: 0, 1, 2; \quad 70B: 0 & seeds change the fault schedule only \\
+    Problems & 100 GSM8K test problems & fixed sample \\
+    \midrule
+    Episodes & 13,000 (8B: 9,500; 70B: 3,500) & \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+Table~\ref{tab:design} lists the grid. Both models were accessed through OpenRouter at temperature 0 with at most 400 output tokens per turn. Because decoding is greedy, seeds vary only the fault schedule; the clean condition is therefore run once per strategy. The 8B model was run with three fault seeds. The 70B model was run with one seed for budget reasons (Section~\ref{sec:pivots}).
+
+\paragraph{Metrics.} The primary metric is final answer accuracy. Cost is measured as mean total tokens (prompt plus completion, summed over turns) and mean tool invocations per task. We also record whether each tool result delivered to the agent was correct, a wrong value, an error, or a conflict between two calculators. A delivered result counts as \emph{noticed} when the agent's very next \texttt{CALC} evaluates to the same true value, meaning the agent recomputed that quantity. We report the \emph{detection rate} (share of delivered wrong values that were noticed) and the \emph{second guess rate} (share of correct values that were recomputed anyway). Every failed episode is assigned one outcome: corruption never noticed, corruption noticed but answer still wrong, no answer (step limit), wrong after a loud error only, or a reasoning error with no fault delivered.
+
+\paragraph{Statistics.} For each cell we first average correctness over seeds within each problem, so problems are the unit of resampling, then compute 95\% percentile bootstrap confidence intervals with 2,000 resamples \citep{efron1993bootstrap}. Differences between a strategy and the naive baseline are computed per problem (paired) and bootstrapped the same way. We call a difference significant when its interval excludes zero.
+
+\subsection{Pivots from the proposal}
+\label{sec:pivots}
+Three changes from the M1 proposal are worth stating. First, we dropped HotpotQA and its lookup tool to study the calculator setting in depth: two plausibility levels, two fault rates, five strategies, two model sizes, and repeated seeds, instead of a shallower study across two tasks. Second, the capability comparison uses Llama 3.3 70B rather than a model from another provider. Keeping the family fixed holds the tokenizer, chat template, and training lineage constant, so a behavioral difference is more attributable to scale; budget was a secondary reason. Third, our M2 pilot required the agent to output a single \texttt{CALC} or \texttt{ANSWER} line with no reasoning, which held clean accuracy at 53\% on Llama 3.1 8B, well below its known GSM8K performance. Allowing free text reasoning before each tool call fixed this (Section~\ref{sec:results}). We also added the self verify (lite) strategy to separate the effect of prompt wording from model capability, a question raised during the M2 peer review.
+
+\subsection{Implementation and reproducibility}
+The agent loop, fault injector, and tool layer are about 450 lines of plain Python with no agent framework, so every prompt and call is visible. Each episode is appended to a JSON Lines file as soon as it finishes, which makes runs resumable, and a full transcript of every message is stored separately. Requests were routed to the lowest priced provider for each model, and a hard token budget stops a run automatically. The code, prompts, raw results, and analysis scripts are available at \url{https://github.com/Hamzarazi/when-tools-lie}.
+
+\section{Experimental Results and Discussion}
+\label{sec:results}
+
+All 13,000 planned episodes completed (9,500 on 8B, 3,500 on 70B). The agent used the calculator in 99.9\% of episodes, so faults reached the reasoning in practice. Clean accuracy is 85\% for Llama 3.1 8B and 99\% for Llama 3.3 70B under the naive strategy, which confirms that the free text protocol fixed the low 53\% baseline of the pilot. Figure~\ref{fig:accuracy} shows accuracy at a 40\% fault rate, Table~\ref{tab:diff} gives each strategy's paired difference from naive with 95\% confidence intervals, and Figure~\ref{fig:rate} shows how accuracy changes with the fault rate.
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=0.92\linewidth]{fig_accuracy_rate40.pdf}
+  \caption{Accuracy at a 40\% fault rate by failure type and strategy, with 95\% bootstrap confidence intervals over problems. Clean bars are the shared no fault reference.}
+  \label{fig:accuracy}
+\end{figure}
+
+\begin{table}[t]
+  \caption{Paired accuracy difference from naive, in percentage points, at a 40\% fault rate (clean row at 0\%). Brackets are 95\% bootstrap intervals; bold marks intervals that exclude zero. 8B pools three fault seeds; 70B uses one.}
+  \label{tab:diff}
+  \centering
+  \resizebox{\linewidth}{!}{%
+\begin{tabular}{llcccc}
+\toprule
+Model & Condition & Retry & Self verify & Self verify (lite) & Cross check \\
+\midrule
+Llama 3.1 8B & Clean & -1.0 \tiny{[-3.0, +0.0]} & -3.0 \tiny{[-11.0, +5.0]} & -3.0 \tiny{[-10.0, +4.0]} & +0.0 \tiny{[-7.0, +7.0]} \\
+ & Loud & +5.0 \tiny{[+0.0, +10.3]} & -1.3 \tiny{[-8.0, +5.3]} & +3.3 \tiny{[-2.7, +8.7]} & +4.7 \tiny{[-2.0, +11.7]} \\
+ & Silent subtle & +0.0 \tiny{[-3.3, +3.3]} & \textbf{+12.3} \tiny{[+6.7, +18.3]} & \textbf{+5.3} \tiny{[+1.0, +10.0]} & \textbf{+20.3} \tiny{[+13.3, +27.0]} \\
+ & Silent large & -0.3 \tiny{[-5.0, +4.3]} & +6.3 \tiny{[+0.0, +13.0]} & +5.3 \tiny{[+0.0, +11.0]} & +6.7 \tiny{[-0.3, +13.7]} \\
+\midrule
+Llama 3.3 70B & Clean & -1.0 \tiny{[-3.0, +0.0]} & +0.0 \tiny{[+0.0, +0.0]} & -1.0 \tiny{[-3.0, +0.0]} & -1.0 \tiny{[-3.0, +0.0]} \\
+ & Loud & +0.0 \tiny{[-3.0, +3.0]} & +0.0 \tiny{[-3.0, +3.0]} & +0.0 \tiny{[-3.0, +3.0]} & +1.0 \tiny{[+0.0, +3.0]} \\
+ & Silent subtle & -1.0 \tiny{[-7.0, +5.0]} & +9.0 \tiny{[+0.0, +18.0]} & +2.0 \tiny{[-5.0, +10.0]} & \textbf{+22.0} \tiny{[+13.0, +32.0]} \\
+ & Silent large & +1.0 \tiny{[-2.0, +4.0]} & +3.0 \tiny{[-1.0, +8.0]} & +1.0 \tiny{[-4.0, +6.0]} & +3.0 \tiny{[-2.0, +8.0]} \\
+\bottomrule
+\end{tabular}
+  }
+\end{table}
+
+\subsection{Failure type: silent failures do the damage (H2 supported)}
+Loud failures barely move accuracy. At a 40\% fault rate, naive accuracy falls from 85.0\% to 77.3\% on 8B and from 99\% to 98\% on 70B. The agent sees the error and simply issues the same \texttt{CALC} again, which draws a fresh outcome. Silent failures are far worse, and plausibility matters more than anything else in the study. Subtle corruption (about 10\% off) cuts 8B to 27.0\% and 70B to 67\%. Order of magnitude corruption, which carries the same number of faults, cuts 8B only to 49.0\% and leaves 70B at 94\%. The reason is visible in the detection rates (Figure~\ref{fig:detect}): even with no instruction to check anything, the naive agent recomputed 37\% (8B) and 35\% (70B) of order of magnitude errors but only 3\% and 4\% of subtle ones. Models carry an implicit magnitude check; a value that is merely 10\% wrong slips under it. This answers the proposal feedback directly: the threshold at which an agent catches corruption without an external check lies between these two levels, and subtle corruption is almost never caught spontaneously.
+
+\subsection{Retry is blind to silent faults; its value is cost (H1 supported)}
+Retry changes nothing under silent faults: no difference from naive on any silent condition is significant, and at a 40\% rate all are within 1 point, because a wrong value carries no error signal to act on. Under loud faults, retry raised 8B accuracy from 77.3\% to 82.3\% at a 40\% fault rate (+5.0 points, interval $[0.0, +10.3]$, borderline). Its clearer benefit is cost. By absorbing errors inside the tool layer instead of spending model turns on them, retry cut tokens per task under loud faults at 40\% by 29\% on 8B (3,693 to 2,618) and 35\% on 70B (2,466 to 1,611) at equal or better accuracy. In a deployment where loud faults are common, retry is a free efficiency win, not an accuracy fix.
+
+\subsection{Cross checking recovers subtle corruption; self verification helps less (H3 mostly supported)}
+For subtle corruption, cross checking was the strongest strategy on both models: +20.3 points on 8B (27.0\% to 47.3\%) and +22 points on 70B (67\% to 89\%) at a 40\% fault rate, and +26.3 and +19 points at 20\%. At a 20\% rate, 70B with cross checking reached 97\%, essentially its clean accuracy. It was the only strategy with a significant gain on subtle corruption for both models. The strict self verification prompt helped less: +12.3 points on 8B (significant) and +9 points on 70B (interval touching zero). The lite prompt helped least (+5.3 points on 8B, significant; +2 on 70B, not significant). For order of magnitude corruption at a 40\% rate, all gains were small (at most +6.7 points) because models already catch many of these errors unprompted, which leaves less for any strategy to recover. H3 holds for subtle corruption, the case that matters most, but the advantage of cross checking shrinks as corruption becomes more obvious.
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=0.82\linewidth]{fig_rate.pdf}
+  \caption{Accuracy as the fault rate rises from 0\% to 40\%, by failure type (columns) and model (rows).}
+  \label{fig:rate}
+\end{figure}
+
+\subsection{Cost and the price of disagreement}
+Table~\ref{tab:cost} reports cost under silent faults. Cross checking roughly doubles tool calls by design and raised tokens per task by 1.8 times on 8B and 2.0 times on 70B for subtle corruption at a 40\% rate. A less obvious cost is disagreement. When the two calculators disagree, the agent sees both values and must decide. The 70B model resolved these conflicts and almost always answered (1.5\% no answer). The 8B model often did not: it recomputed the same quantity repeatedly, saw a new conflict each time, and ran out of its 12 turns in 12.2\% of silent episodes at a 40\% rate, against 4.0\% for naive. Cross checking therefore transfers the burden from detection to adjudication, and a small model is weaker at adjudication. A deterministic tie breaker, such as majority voting over a third call, would likely remove most of this failure mode.
+
+Self verification has its own cost. The strict prompt raised tokens by 34\% on 8B and 48\% on 70B, and on 8B it made the agent recompute 5.0\% of correct results on clean runs (1.5\% for naive) and 10 to 16\% of correct results under silent faults. On clean runs, however, the strict prompt cost only 3 points on 8B (82\% vs 85\%, not significant) and nothing on 70B. This does not reproduce the collapse in our M2 pilot (53\% to 23\% on clean problems). The pilot forced one line answers with no reasoning; once the model can reason before each call, telling it the tool is unreliable no longer destroys clean accuracy. The pilot's most striking result was an artifact of the answer format, and we report it as such.
+
+\begin{table}[t]
+  \caption{Cost under silent faults at a 40\% fault rate (mean over subtle and large). Detect: share of delivered wrong values the agent recomputed (not defined for cross checking, where conflicts show both values). Second guess: share of correct values recomputed, measured on clean runs.}
+  \label{tab:cost}
+  \centering
+  \resizebox{\linewidth}{!}{%
+\begin{tabular}{llccccc}
+\toprule
+Model & Strategy & Tokens/task & Tool calls/task & No answer (\%) & Detect (\%) & Second guess (\%) \\
+\midrule
+Llama 3.1 8B & Naive & 2,329 & 3.9 & 4.0 & 19.9 & 1.5 \\
+ & Retry & 2,252 & 3.8 & 2.3 & 15.9 & 1.5 \\
+ & Self verify & 3,131 & 4.6 & 6.7 & 48.0 & 5.0 \\
+ & Self verify (lite) & 2,575 & 3.8 & 2.3 & 29.5 & 2.1 \\
+ & Cross check & 4,275 & 11.9 & 12.2 & n/a & 1.6 \\
+\midrule
+Llama 3.3 70B & Naive & 1,621 & 2.8 & 0.0 & 19.2 & 1.2 \\
+ & Retry & 1,608 & 2.8 & 0.0 & 17.5 & 0.8 \\
+ & Self verify & 2,393 & 3.8 & 0.0 & 61.7 & 1.1 \\
+ & Self verify (lite) & 2,058 & 3.2 & 0.0 & 40.6 & 2.3 \\
+ & Cross check & 2,854 & 8.3 & 1.5 & n/a & 1.5 \\
+\bottomrule
+\end{tabular}
+  }
+\end{table}
+
+\subsection{Model scale (H4 supported, with a refinement)}
+The larger model loses far less to silent corruption: subtle faults at 40\% cost 70B 32 points (99\% to 67\%) and 8B 58 points (85\% to 27\%), a relative loss of 32\% versus 68\%. The refinement is in where the gap comes from. Unprompted, both models notice subtle corruption at the same low rate (3\% vs 4\%) and order of magnitude corruption at the same moderate rate (37\% vs 35\%). The difference appears when the model is asked to check: with the strict prompt, 70B recomputed 39\% of subtle and 85\% of large errors, against 28\% and 68\% for 8B (Figure~\ref{fig:detect}). Scale did not improve spontaneous suspicion. It improved the ability to act on an instruction to verify and to resolve conflicting evidence. The 70B result also bears on the prompt versus capability question: the same strict prompt that gave 8B a modest gain worked better on 70B, while the lite prompt was weak on both, so both prompt wording and capability matter.
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=0.78\linewidth]{fig_detect_rate40.pdf}
+  \caption{Share of delivered corrupted values that the agent recomputed on its next call, at a 40\% fault rate.}
+  \label{fig:detect}
+\end{figure}
+
+\subsection{Error analysis}
+We classified every failed episode under silent faults at a 40\% rate (Figure~\ref{fig:errors}). The dominant failure is acceptance: for naive, retry, and both self verification prompts, 76 to 87\% of 8B failures and 100\% of 70B failures are episodes where a corrupted value was delivered and the agent never recomputed it. The agent's reasoning is usually correct; it simply builds on the wrong number. Cross checking changes the failure profile rather than only shrinking it. For 8B, only 48\% of its remaining failures are unnoticed corruption; 26\% are episodes where a conflict or a wrong value was flagged but the agent still settled on the wrong number, and 25\% hit the step limit while trying to resolve conflicts. Corrupted values can also slip through cross checking when both calculators fault the same way and agree: this happened in about 0.5 delivered results per episode for 8B and 0.3 for 70B at a 40\% rate. One 8B transcript shows both patterns: asked for \texttt{10 * 4}, the agent saw four conflicts in a row (36 vs 40, 44 vs 40), then received 44 with both calculators agreeing, accepted it, and multiplied onward without comment.
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=0.85\linewidth]{fig_errors_rate40.pdf}
+  \caption{Outcome of all episodes under silent faults at a 40\% fault rate. Bars show the share of episodes that failed, split by cause; the remainder of each bar to 100\% is correct.}
+  \label{fig:errors}
+\end{figure}
+
+\subsection{Robustness, limitations, and what we would do differently}
+For 8B, the three fault seeds agree closely: across all 30 faulty cells, the gap between the best and worst seed averaged 6.3 points (maximum 17), so the pooled 8B effects are not driven by one lucky schedule. The 70B results use one seed and their intervals reflect problem variation only. Several limitations bound the claims. The task is arithmetic, where a model can verify a result by recomputing it; in lookup tasks such as question answering, no internal check exists, so silent corruption is likely harder to catch and the case for independent cross checking stronger. We tested one model family, so the scale effect may differ across families. Our backup calculator fails at the same rate as the primary; a more reliable second source would favor cross checking further. The recheck heuristic only counts an immediate recomputation of the same quantity, so it undercounts detection that happens later in the episode. Finally, faults are independent across calls, while real outages are bursty. With more time we would add a lookup tool task, a cross family model, a three source majority vote to address the conflict loops, and bursty fault schedules, and we would use native function calling instead of a text protocol.
+
+\section{Conclusion and Future Work}
+
+The type of tool failure decides which recovery strategy matters. Loud failures are cheap to absorb: models recover on their own, and retry mainly saves tokens. Silent failures are the real risk, and their danger depends on plausibility: an order of magnitude error is often caught unprompted, while a value 10\% off passes almost unnoticed and cut accuracy by 58 points on an 8B model. Retry cannot help with silent corruption, prompting a model to verify helps modestly and depends on wording, and only an independent second source recovered subtle corruption on both model sizes, at about twice the token cost and, for the small model, with a new failure mode of unresolved conflicts. For practitioners, the implication is to treat tool outputs that can be wrong without erroring as the primary threat, and to budget for independent verification where those outputs drive decisions.
+
+Concrete next steps follow from the limitations. First, extend the study to retrieval and lookup tools, where silent corruption has no internal check, using a multihop question answering benchmark. Second, replace two way cross checking with majority voting over three independent sources to test whether conflict loops disappear on small models. Third, add a second model family and bursty fault schedules that mimic real outages. Fourth, test whether exposing a reliability score for each tool output lets the agent weigh sources instead of treating every result as equally trustworthy.
+
+
+\begin{thebibliography}{99}
+
+\bibitem[Cobbe et~al.(2021)]{cobbe2021gsm8k}
+Karl Cobbe, Vineet Kosaraju, Mohammad Bavarian, Mark Chen, Heewoo Jun, Lukasz Kaiser, Matthias Plappert, Jerry Tworek, Jacob Hilton, Reiichiro Nakano, Christopher Hesse, and John Schulman.
+\newblock Training verifiers to solve math word problems.
+\newblock \emph{arXiv preprint arXiv:2110.14168}, 2021.
+
+\bibitem[Efron and Tibshirani(1993)]{efron1993bootstrap}
+Bradley Efron and Robert~J. Tibshirani.
+\newblock \emph{An Introduction to the Bootstrap}.
+\newblock Chapman and Hall/CRC, 1993.
+
+\bibitem[Gao et~al.(2023)]{gao2023pal}
+Luyu Gao, Aman Madaan, Shuyan Zhou, Uri Alon, Pengfei Liu, Yiming Yang, Jamie Callan, and Graham Neubig.
+\newblock {PAL}: Program-aided language models.
+\newblock In \emph{International Conference on Machine Learning (ICML)}, 2023.
+
+\bibitem[Gou et~al.(2024)]{gou2024critic}
+Zhibin Gou, Zhihong Shao, Yeyun Gong, Yelong Shen, Yujiu Yang, Nan Duan, and Weizhu Chen.
+\newblock {CRITIC}: Large language models can self-correct with tool-interactive critiquing.
+\newblock In \emph{International Conference on Learning Representations (ICLR)}, 2024.
+
+\bibitem[Grattafiori et~al.(2024)]{grattafiori2024llama3}
+Aaron Grattafiori et~al.
+\newblock The {Llama} 3 herd of models.
+\newblock \emph{arXiv preprint arXiv:2407.21783}, 2024.
+
+\bibitem[Gupta(2026)]{gupta2026reliabilitybench}
+Aayush Gupta.
+\newblock {ReliabilityBench}: Evaluating {LLM} agent reliability under production-like stress conditions.
+\newblock \emph{arXiv preprint arXiv:2601.06112}, 2026.
+
+\bibitem[Huang et~al.(2024)]{huang2024cannot}
+Jie Huang, Xinyun Chen, Swaroop Mishra, Huaixiu~Steven Zheng, Adams~Wei Yu, Xinying Song, and Denny Zhou.
+\newblock Large language models cannot self-correct reasoning yet.
+\newblock In \emph{International Conference on Learning Representations (ICLR)}, 2024.
+
+\bibitem[Madaan et~al.(2023)]{madaan2023selfrefine}
+Aman Madaan, Niket Tandon, Prakhar Gupta, Skyler Hallinan, Luyu Gao, Sarah Wiegreffe, Uri Alon, Nouha Dziri, Shrimai Prabhumoye, Yiming Yang, et~al.
+\newblock Self-refine: Iterative refinement with self-feedback.
+\newblock In \emph{Advances in Neural Information Processing Systems (NeurIPS)}, 2023.
+
+\bibitem[Schick et~al.(2023)]{schick2023toolformer}
+Timo Schick, Jane Dwivedi-Yu, Roberto Dess{\`\i}, Roberta Raileanu, Maria Lomeli, Luke Zettlemoyer, Nicola Cancedda, and Thomas Scialom.
+\newblock Toolformer: Language models can teach themselves to use tools.
+\newblock In \emph{Advances in Neural Information Processing Systems (NeurIPS)}, 2023.
+
+\bibitem[Shinn et~al.(2023)]{shinn2023reflexion}
+Noah Shinn, Federico Cassano, Ashwin Gopinath, Karthik Narasimhan, and Shunyu Yao.
+\newblock Reflexion: Language agents with verbal reinforcement learning.
+\newblock In \emph{Advances in Neural Information Processing Systems (NeurIPS)}, 2023.
+
+\bibitem[Tian et~al.(2026)]{tian2026beyond}
+Yang Tian, Zhengpeng Shi, Yu Zhou, and Bo Zhao.
+\newblock Beyond function calling: Benchmarking tool-using agents under tool-environment unreliability.
+\newblock \emph{arXiv preprint arXiv:2606.25819}, 2026.
+
+\bibitem[Wang et~al.(2026)]{wang2026agentnoisebench}
+Ruipeng Wang, Yuxin Chen, Yukai Wang, Chang Wu, Junfeng Fang, Xiaodong Cai, Qi Gu, Hui Su, An Zhang, Xiang Wang, Xunliang Cai, and Tat-Seng Chua.
+\newblock {AgentNoiseBench}: Benchmarking robustness of tool-using {LLM} agents under noisy condition.
+\newblock \emph{arXiv preprint arXiv:2602.11348}, 2026.
+
+\bibitem[Wei et~al.(2022)]{wei2022cot}
+Jason Wei, Xuezhi Wang, Dale Schuurmans, Maarten Bosma, Brian Ichter, Fei Xia, Ed~Chi, Quoc~V. Le, and Denny Zhou.
+\newblock Chain-of-thought prompting elicits reasoning in large language models.
+\newblock In \emph{Advances in Neural Information Processing Systems (NeurIPS)}, 2022.
+
+\bibitem[Yang et~al.(2026)]{yang2026overreliance}
+Hoyeol Yang, Woojung Song, Taewon Kim, Jonghyun Song, Seoyeon Park, and Yohan Jo.
+\newblock Agents' overreliance on unreliable tools.
+\newblock \emph{arXiv preprint arXiv:2609.05587}, 2026.
+
+\bibitem[Yao et~al.(2023)]{yao2023react}
+Shunyu Yao, Jeffrey Zhao, Dian Yu, Nan Du, Izhak Shafran, Karthik Narasimhan, and Yuan Cao.
+\newblock {ReAct}: Synergizing reasoning and acting in language models.
+\newblock In \emph{International Conference on Learning Representations (ICLR)}, 2023.
+
+\bibitem[Ye et~al.(2024)]{ye2024rotbench}
+Junjie Ye, Yilong Wu, Songyang Gao, Caishuang Huang, Sixian Li, Guanyu Li, Xiaoran Fan, Qi Zhang, Tao Gui, and Xuanjing Huang.
+\newblock {RoTBench}: A multi-level benchmark for evaluating the robustness of large language models in tool learning.
+\newblock In \emph{Proceedings of the 2024 Conference on Empirical Methods in Natural Language Processing (EMNLP)}, 2024.
+
+\end{thebibliography}
+
+\appendix
+\section{Prompts}
+\label{app:prompts}
+\paragraph{Base system prompt (all strategies).}
+\begin{quote}\small\ttfamily\raggedright
+You are solving a grade school math word problem with the help of a calculator tool. Reason step by step in plain text. Whenever you need to do any arithmetic, do not compute it yourself. Instead write a line of the form CALC: <arithmetic expression> and stop writing. The expression may only use numbers, + - * / and parentheses. You will then receive the calculator output as RESULT: <output>. Use at most one CALC per message. When you know the final answer, write a final line ANSWER: <number> containing only the number, with no units.
+\end{quote}
+\paragraph{Self verify addition.}
+\begin{quote}\small\ttfamily\raggedright
+The calculator is unreliable and may return errors or wrong numbers. Before using any result, sanity check it against the expression (magnitude, last digit). If a result looks wrong, recompute it with CALC, possibly rewritten differently.
+\end{quote}
+\paragraph{Self verify (lite) addition.}
+\begin{quote}\small\ttfamily\raggedright
+Note: the calculator is occasionally unreliable. If a result is an error, or is clearly inconsistent with its expression (for example the magnitude is obviously wrong), recompute it with CALC. If a result looks plausible, accept it and continue. Do not recompute results that look correct.
+\end{quote}
+\paragraph{Cross check addition.}
+\begin{quote}\small\ttfamily\raggedright
+Note: every CALC is evaluated by two independent calculators. If they disagree you will see both values. Decide which one is correct, recomputing with CALC if needed.
+\end{quote}
+\paragraph{Reminder after a turn with no CALC or ANSWER.}
+\begin{quote}\small\ttfamily\raggedright
+Continue. Use CALC: <expression> for arithmetic, or give the final ANSWER: <number>.
+\end{quote}
+Cross checking results are shown to the agent in one of three forms:
+\begin{quote}\small\ttfamily\raggedright
+RESULT: 40 (both calculators agree)\\
+RESULT: CONFLICT: primary calculator returned 36, backup calculator returned 40\\
+RESULT: 40 (primary calculator failed; value from backup)
+\end{quote}
+Full accuracy tables for both fault rates, with confidence intervals and all cost metrics, are in \texttt{results/analysis/summary.csv} in the repository.
+
+
+\end{document}

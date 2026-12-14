@@ -1,0 +1,15 @@
+\begin{tabular}{llcccc}
+\toprule
+Model & Condition & Retry & Self verify & Self verify (lite) & Cross check \\
+\midrule
+Llama 3.1 8B & Clean & -1.0 \tiny{[-3.0, +0.0]} & -3.0 \tiny{[-11.0, +5.0]} & -3.0 \tiny{[-10.0, +4.0]} & +0.0 \tiny{[-7.0, +7.0]} \\
+ & Loud & +5.0 \tiny{[+0.0, +10.3]} & -1.3 \tiny{[-8.0, +5.3]} & +3.3 \tiny{[-2.7, +8.7]} & +4.7 \tiny{[-2.0, +11.7]} \\
+ & Silent subtle & +0.0 \tiny{[-3.3, +3.3]} & \textbf{+12.3} \tiny{[+6.7, +18.3]} & \textbf{+5.3} \tiny{[+1.0, +10.0]} & \textbf{+20.3} \tiny{[+13.3, +27.0]} \\
+ & Silent large & -0.3 \tiny{[-5.0, +4.3]} & +6.3 \tiny{[+0.0, +13.0]} & +5.3 \tiny{[+0.0, +11.0]} & +6.7 \tiny{[-0.3, +13.7]} \\
+\midrule
+Llama 3.3 70B & Clean & -1.0 \tiny{[-3.0, +0.0]} & +0.0 \tiny{[+0.0, +0.0]} & -1.0 \tiny{[-3.0, +0.0]} & -1.0 \tiny{[-3.0, +0.0]} \\
+ & Loud & +0.0 \tiny{[-3.0, +3.0]} & +0.0 \tiny{[-3.0, +3.0]} & +0.0 \tiny{[-3.0, +3.0]} & +1.0 \tiny{[+0.0, +3.0]} \\
+ & Silent subtle & -1.0 \tiny{[-7.0, +5.0]} & +9.0 \tiny{[+0.0, +18.0]} & +2.0 \tiny{[-5.0, +10.0]} & \textbf{+22.0} \tiny{[+13.0, +32.0]} \\
+ & Silent large & +1.0 \tiny{[-2.0, +4.0]} & +3.0 \tiny{[-1.0, +8.0]} & +1.0 \tiny{[-4.0, +6.0]} & +3.0 \tiny{[-2.0, +8.0]} \\
+\bottomrule
+\end{tabular}

@@ -1,0 +1,17 @@
+\begin{tabular}{llccccc}
+\toprule
+Model & Strategy & Tokens/task & Tool calls/task & No answer (\%) & Detect (\%) & Second guess (\%) \\
+\midrule
+Llama 3.1 8B & Naive & 2,398 & 3.9 & 5.5 & 17.0 & 1.5 \\
+ & Retry & 2,315 & 3.8 & 3.8 & 17.6 & 1.5 \\
+ & Self verify & 2,946 & 4.4 & 5.7 & 48.3 & 5.0 \\
+ & Self verify (lite) & 2,266 & 3.6 & 1.3 & 29.1 & 2.1 \\
+ & Cross check & 2,986 & 8.9 & 2.8 & n/a & 1.6 \\
+\midrule
+Llama 3.3 70B & Naive & 1,550 & 2.8 & 0.0 & 13.0 & 1.2 \\
+ & Retry & 1,506 & 2.7 & 0.0 & 14.4 & 0.8 \\
+ & Self verify & 1,950 & 3.2 & 0.0 & 63.2 & 1.1 \\
+ & Self verify (lite) & 1,948 & 3.1 & 0.5 & 48.3 & 2.3 \\
+ & Cross check & 2,253 & 6.8 & 1.0 & n/a & 1.5 \\
+\bottomrule
+\end{tabular}
